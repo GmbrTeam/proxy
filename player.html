@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Player</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    background: #080810;
+    color: #e2e8f0;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    height: 100dvh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  /* ── Barra superior ── */
+  #topbar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 14px;
+    background: rgba(0,0,0,.7);
+    border-bottom: 1px solid rgba(255,255,255,.07);
+    flex: none;
+    min-height: 52px;
+  }
+  #topbar h1 {
+    font-size: 13px;
+    font-weight: 600;
+    color: #e2e8f0;
+    flex: 1;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  #status-dot {
+    width: 8px; height: 8px;
+    border-radius: 50%;
+    background: #f87171;
+    flex: none;
+    transition: background .3s;
+  }
+  #status-dot.ok { background: #34d399; }
+  #status-dot.loading { background: #fbbf24; animation: pulse 1s infinite; }
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.4} }
+
+  /* ── Área do player ── */
+  #player-wrap {
+    flex: 1;
+    position: relative;
+    overflow: hidden;
+    background: #000;
+  }
+  #player-iframe {
+    width: 100%; height: 100%;
+    border: none;
+    display: none;
+  }
+  #player-iframe.visible { display: block; }
+
+  /* ── Loading / Error states ── */
+  #overlay {
+    position: absolute; inset: 0;
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+    gap: 14px;
+    background: #080810;
+    transition: opacity .3s;
+  }
+  #overlay.hidden { opacity: 0; pointer-events: none; }
+  .spinner {
+    width: 40px; height: 40px;
+    border: 3px solid rgba(255,255,255,.1);
+    border-top-color: #818cf8;
+    border-radius: 50%;
+    animation: spin .8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  #overlay-msg { font-size: 13px; color: #94a3b8; text-align: center; max-width: 280px; line-height: 1.5; }
+  #overlay-title { font-size: 15px; font-weight: 600; color: #e2e8f0; }
+
+  /* ── Barra de servidores ── */
+  #serverbar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 14px;
+    background: rgba(0,0,0,.6);
+    border-top: 1px solid rgba(255,255,255,.07);
+    flex: none;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  #serverbar::-webkit-scrollbar { display: none; }
+  #serverbar span { font-size: 10px; color: #64748b; white-space: nowrap; flex: none; }
+
+  .src-btn {
+    font-size: 10px; font-weight: 700;
+    padding: 5px 12px;
+    border-radius: 99px;
+    border: 1px solid rgba(255,255,255,.15);
+    background: rgba(255,255,255,.05);
+    color: #94a3b8;
+    cursor: pointer;
+    white-space: nowrap;
+    flex: none;
+    transition: all .15s;
+  }
+  .src-btn:hover { border-color: rgba(129,140,248,.5); color: #c7d2fe; }
+  .src-btn.active { background: rgba(129,140,248,.15); border-color: rgba(129,140,248,.6); color: #a5b4fc; }
+
+  /* ── Proxy badge ── */
+  .proxy-badge {
+    font-size: 9px; font-weight: 700;
+    padding: 2px 6px; border-radius: 99px;
+    background: rgba(52,211,153,.12);
+    border: 1px solid rgba(52,211,153,.3);
+    color: #6ee7b7;
+    flex: none;
+  }
+  .direct-badge {
+    font-size: 9px; font-weight: 700;
+    padding: 2px 6px; border-radius: 99px;
+    background: rgba(251,191,36,.1);
+    border: 1px solid rgba(251,191,36,.25);
+    color: #fcd34d;
+    flex: none;
+  }
+</style>
+</head>
+<body>
+
+<!-- Barra superior -->
+<div id="topbar">
+  <div id="status-dot" class="loading"></div>
+  <h1 id="player-title">Carregando...</h1>
+  <span id="proxy-indicator" class="proxy-badge" style="display:none">🔒 PROXY</span>
+  <span id="direct-indicator" class="direct-badge" style="display:none">⚠️ DIRETO</span>
+</div>
+
+<!-- Player -->
+<div id="player-wrap">
+  <iframe id="player-iframe"
+    allowfullscreen
+    allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
+  ></iframe>
+
+  <div id="overlay">
+    <div class="spinner"></div>
+    <div id="overlay-title"></div>
+    <div id="overlay-msg">Aguarde...</div>
+  </div>
+</div>
+
+<!-- Barra de servidores -->
+<div id="serverbar">
+  <span>Servidor:</span>
+  <div id="src-btns"></div>
+</div>
+
+<script>
+// ── Configuração ──────────────────────────────────────────────────────────────
+// URL base do proxy.py (troque pela URL do Render em produção)
+const PROXY_BASE = window.PROXY_BASE || 'http://localhost:9013';
+
+// Lê parâmetros da URL: ?tmdb=123&type=movie&season=1&ep=1&title=Titulo
+const params  = new URLSearchParams(location.search);
+const tmdbId  = params.get('tmdb')   || '';
+const tipo    = params.get('type')   || 'movie';   // movie | tv
+const season  = params.get('season') || '1';
+const ep      = params.get('ep')     || '1';
+const title   = params.get('title')  || 'Player';
+
+document.getElementById('player-title').textContent = title;
+document.title = title;
+
+// ── Fontes de player ──────────────────────────────────────────────────────────
+function buildSources(id, t, s, e) {
+  const isTV = t === 'tv';
+  const raw = isTV ? [
+    { label: 'WarezCDN',   url: `https://warezcdn.site/serie/${id}/${s}/${e}`,                                          proxy: true  },
+    { label: 'VidSrc',     url: `https://vidsrc-embed.ru/embed/tv/${id}/${s}-${e}`,                                     proxy: true  },
+    { label: 'MoviesAPI',  url: `https://moviesapi.club/tv/${id}-${s}-${e}`,                                            proxy: true  },
+    { label: 'MultiEmbed', url: `https://multiembed.mov/directstream.php?video_id=${id}&tmdb=1&s=${s}&e=${e}`,          proxy: true  },
+    { label: 'Rivestream', url: `https://rivestream.org/embed?type=tv&id=${id}&season=${s}&episode=${e}`,               proxy: false },
+  ] : [
+    { label: 'WarezCDN',   url: `https://warezcdn.site/filme/${id}`,                                                    proxy: true  },
+    { label: 'VidSrc',     url: `https://vidsrc-embed.ru/embed/movie/${id}`,                                            proxy: true  },
+    { label: 'MoviesAPI',  url: `https://moviesapi.club/movie/${id}`,                                                   proxy: true  },
+    { label: 'MultiEmbed', url: `https://multiembed.mov/directstream.php?video_id=${id}&tmdb=1`,                        proxy: true  },
+    { label: 'Rivestream', url: `https://rivestream.org/embed?type=movie&id=${id}`,                                     proxy: false },
+  ];
+  return raw;
+}
+
+// ── Estado ────────────────────────────────────────────────────────────────────
+let sources      = [];
+let currentIdx   = 0;
+
+const iframe     = document.getElementById('player-iframe');
+const overlay    = document.getElementById('overlay');
+const overlayMsg = document.getElementById('overlay-msg');
+const overlayTit = document.getElementById('overlay-title');
+const statusDot  = document.getElementById('status-dot');
+const srcBtns    = document.getElementById('src-btns');
+const proxyBadge = document.getElementById('proxy-indicator');
+const directBadge= document.getElementById('direct-indicator');
+
+// ── Renderiza botões de servidor ──────────────────────────────────────────────
+function renderBtns() {
+  srcBtns.innerHTML = sources.map((s, i) => `
+    <button class="src-btn${i === currentIdx ? ' active' : ''}" onclick="loadSource(${i})">
+      ${s.label}${s.label === 'WarezCDN' ? ' 🇧🇷' : ''}
+    </button>
+  `).join('');
+}
+
+// ── Carrega uma fonte ─────────────────────────────────────────────────────────
+function loadSource(idx) {
+  currentIdx = idx;
+  const src  = sources[idx];
+
+  // Atualiza botões
+  renderBtns();
+
+  // Mostra overlay de loading
+  overlay.classList.remove('hidden');
+  overlayTit.textContent = src.label;
+  overlayMsg.textContent = src.proxy
+    ? 'Carregando via proxy seguro...'
+    : 'Carregando fonte direta...';
+  statusDot.className = 'loading';
+
+  // Badge de proxy/direto
+  proxyBadge.style.display  = src.proxy ? '' : 'none';
+  directBadge.style.display = src.proxy ? 'none' : '';
+
+  // Monta URL final
+  const finalUrl = src.proxy
+    ? `${PROXY_BASE}/p?url=${encodeURIComponent(src.url)}`
+    : src.url;
+
+  // Carrega no iframe
+  iframe.classList.remove('visible');
+  iframe.src = '';
+
+  // Timeout de 15s — se não carregar, sugere próximo servidor
+  let timeout = setTimeout(() => {
+    overlayMsg.textContent = `${src.label} demorou demais. Tente outro servidor.`;
+    statusDot.className = '';
+    statusDot.style.background = '#f87171';
+  }, 15000);
+
+  iframe.onload = () => {
+    clearTimeout(timeout);
+    overlay.classList.add('hidden');
+    iframe.classList.add('visible');
+    statusDot.className = 'ok';
+  };
+
+  iframe.onerror = () => {
+    clearTimeout(timeout);
+    overlayMsg.textContent = `Erro ao carregar ${src.label}. Tente outro servidor.`;
+    statusDot.className = '';
+    statusDot.style.background = '#f87171';
+  };
+
+  iframe.src = finalUrl;
+}
+
+// ── Anti-popup (mesmo sem proxy, cobre o que dá) ──────────────────────────────
+const _origOpen = window.open;
+window.open = function(url, name, specs) {
+  console.warn('[PLAYER] window.open bloqueado:', url);
+  return null;
+};
+
+// Refoca se perder foco (popup escapou)
+let _guard = false;
+window.addEventListener('blur', () => {
+  if (_guard) return;
+  _guard = true;
+  setTimeout(() => { window.focus(); _guard = false; }, 50);
+});
+
+// ── Init ──────────────────────────────────────────────────────────────────────
+if (!tmdbId) {
+  overlayTit.textContent = 'Parâmetro ausente';
+  overlayMsg.textContent = 'Adicione ?tmdb=ID&type=movie (ou tv) na URL.';
+  statusDot.className = '';
+  statusDot.style.background = '#f87171';
+} else {
+  sources = buildSources(tmdbId, tipo, season, ep);
+  renderBtns();
+  loadSource(0);
+}
+</script>
+</body>
+</html>
